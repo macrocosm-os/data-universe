@@ -90,7 +90,7 @@ async def query_bucket(
         if label:
             query += " AND mi.labelId = ?"
             label_id = validator.evaluator.storage.label_dict.get_or_insert(
-                label.strip().casefold()
+                label.strip().lower()
             )
             params.append(label_id)
 
@@ -421,7 +421,7 @@ async def get_bytes_by_label(
     """
     try:
         # Normalize label as done in the storage system
-        normalized_label = label.strip().casefold()
+        normalized_label = label.strip().lower()
         if not normalized_label:
             return LabelBytes(label=label, total_bytes=0, adj_total_bytes=0.0)
 
