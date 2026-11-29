@@ -271,7 +271,7 @@ class MinerEvaluator:
                 )
             except Exception as e:
                 bt.logging.warning(
-                    f"OD jobs-stats fetch failed (coverage shadow skipped): {e}"
+                    f"OD jobs-stats fetch failed (coverage shadow skipped): {type(e).__name__}: {e}"
                 )
                 return None
             self._od_stats_cache = (now, resp)
@@ -343,7 +343,7 @@ class MinerEvaluator:
                         break
                     since = next_since
             except Exception as e:
-                bt.logging.warning(f"OD username jobs fetch failed (coverage unchanged): {e}")
+                bt.logging.warning(f"OD username jobs fetch failed (coverage unchanged): {type(e).__name__}: {e}")
                 with store.lock:
                     store.refreshed_at = now  # back off for one cache period
                 return
@@ -505,7 +505,7 @@ class MinerEvaluator:
                 stats = await self._get_od_jobs_stats(client)
                 await self._refresh_od_username_jobs(client)
         except Exception as e:
-            bt.logging.warning(f"UID:{uid} - HOTKEY:{hotkey}: OD API fetch failed: {e}")
+            bt.logging.warning(f"UID:{uid} - HOTKEY:{hotkey}: OD API fetch failed: {type(e).__name__}: {e}")
             # Can't judge coverage this eval — don't hold a stale penalty.
             self.scorer.relax_od_coverage_mult(uid)
             return
