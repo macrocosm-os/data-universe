@@ -819,6 +819,20 @@ class Miner:
     ) -> float:
         return self.default_priority(synapse)
 
+    def _dendrite_signature_ok(self, synapse: bt.Synapse, hotkey: str) -> bool:
+        """True iff the request carries a valid signature by `hotkey` over the message
+        bittensor's axon.default_verify checks. Any error counts as invalid."""
+        try:
+            from bittensor_wallet import Keypair
+
+            d = synapse.dendrite
+            if not d.signature:
+                return False
+            message = f"{d.nonce}.{d.hotkey}.{self.wallet.hotkey.ss58_address}.{d.uuid}.{synapse.computed_body_hash}"
+            return bool(Keypair(ss58_address=hotkey).verify(message, d.signature))
+        except Exception:
+            return False
+
     def default_blacklist(self, synapse: bt.Synapse) -> typing.Tuple[bool, str]:
         """The default blacklist that only allows requests from validators."""
         hotkey = synapse.dendrite.hotkey
@@ -838,6 +852,18 @@ class Miner:
             return (
                 True,
                 f"Hotkey {hotkey} at {ip} is not a validator",
+            )
+
+        # The axon runs this blacklist BEFORE default_verify, so the request below is counted
+        # against the claimed hotkey before its signature is ever checked. An unsigned or
+        # forged request that only *claims* a validator hotkey would then use up that
+        # validator's per-period allowance and the real validator's next query is refused.
+        # default_verify also checks the signature only when one is sent. Verify here first,
+        # with the same message default_verify signs, and do not count refused requests.
+        if not self._dendrite_signature_ok(synapse, hotkey):
+            return (
+                True,
+                f"Missing or invalid signature for {hotkey} at {ip}",
             )
 
         with self.request_lock:
