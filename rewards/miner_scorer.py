@@ -69,6 +69,12 @@ class MinerScorer:
     # they participate again.
     OD_ABSTAIN_MULT = 0.3
 
+    # S3 normalization ceiling. The raw S3 boost is min-max normalized across
+    # miners into [0, S3_BOOST_NORM_MAX] before credibility and the 2x OD cap
+    # apply, so the largest miner's boost maps to exactly this much. Sized
+    # against OD, whose boost EMA tops out near ONDEMAND_BASE_REWARD x 1.25.
+    S3_BOOST_NORM_MAX = 250_000_000  # 250M
+
 
     def __init__(
         self,
@@ -198,25 +204,44 @@ class MinerScorer:
         with self.lock:
             return self.scores.clone()
 
-    @staticmethod
-    def _s3_component(s3_boost: float, s3_cred: float, od_component: float) -> float:
-        """S3 reward: raw boost capped at 2x OD, THEN scaled by credibility.
+    def _s3_boosts_normalized(self) -> torch.Tensor:
+        """S3 boost per miner, min-max normalized into [0, S3_BOOST_NORM_MAX].
 
-        TEMPORARY cap: ties S3 reward to real OD participation. Will be replaced
-        by proper incentive redesign.
+        norm_i = s3_boost_i / max(s3_boost) x S3_BOOST_NORM_MAX.
 
-        Order matters: the cap applies to the raw boost so credibility always
-        scales the final component.
+        Only the boost is normalized. Credibility and the 2x OD cap are
+        applied afterwards, per miner, in _s3_component.
+
+        Requires: self.lock is held.
         """
-        if od_component <= 0:
-            return 0.0
-        return min(s3_boost, od_component * 2) * s3_cred
+        boosts = self.s3_boosts.to(torch.float64)
+        if boosts.numel() == 0:
+            return boosts
+        max_boost = float(boosts.max())
+        if max_boost <= 0:
+            return torch.zeros_like(boosts)
+        return boosts / max_boost * MinerScorer.S3_BOOST_NORM_MAX
+
+    @staticmethod
+    def _s3_component(s3_normalized: float, s3_cred: float, od_component: float) -> float:
+        """S3 reward: normalized boost x credibility, capped at 2x OD.
+
+        s3 = min(norm x s3_cred, 2 x od), with s3_cred already raised to
+        _CREDIBILITY_EXP. The cap is 0 when OD is 0, which ties bulk reward to
+        live OD serving: the same dataset copied to many hotkeys can't earn S3
+        without each one serving real OD jobs.
+        """
+        return min(s3_normalized * s3_cred, 2 * max(od_component, 0.0))
 
     def get_scores_for_weights(self) -> torch.Tensor:
         """Returns scores with P2P capped at (S3 + OD) for weight setting.
+
+        The S3 boost is min-max normalized across miners (_s3_boosts_normalized),
+        then scaled by credibility and capped at 2x OD (_s3_component).
         """
         with self.lock:
             capped_scores = torch.zeros_like(self.scores)
+            s3_normalized = self._s3_boosts_normalized()
 
             for uid in range(len(self.scores)):
                 p2p_cred = float(self.miner_credibility[uid] ** MinerScorer._CREDIBILITY_EXP)
@@ -234,7 +259,7 @@ class MinerScorer:
                 )
 
                 s3_component = self._s3_component(
-                    float(self.s3_boosts[uid]), s3_cred, od_component
+                    float(s3_normalized[uid]), s3_cred, od_component
                 )
 
                 # P2P cap: P2P can't exceed S3 + OD
@@ -400,17 +425,12 @@ class MinerScorer:
           19/20 is a normal honest cycle, yet it pushed credibility DOWN toward
           0.95 and kept it there. The bar decides pass/fail; credibility tracks
           how consistently the miner clears it.
-        - Claimed-size growth does NOT scale credibility down. The S3 boost is
-          already capped at 2x the OD component before credibility is applied
-          (see _s3_component), so extra volume cannot inflate the reward it
-          feeds. Taxing the multiplier for growth on top of that cap meant a
-          miner doing exactly what the subnet asks — crawling the desirability
-          list and uploading every cycle — lost S3 score for each upload while
-          the capped boost stayed flat: strictly negative return on new data,
-          before anything is known about whether it is real. The
-          (old/new)^(1/_CREDIBILITY_EXP) "prove it" rule stays where it belongs,
-          on P2P in on_miner_evaluated, where the score is NOT capped and grows
-          directly with claimed bytes.
+        - Claimed-size growth does NOT scale credibility down. Passing the
+          full gate (scraper re-fetch, job match, dedup, structure) is what
+          admits new volume. The S3 boost is min-max normalized across miners
+          (_s3_boosts_normalized), then scaled by credibility and capped at
+          2x OD (_s3_component), so extra volume raises reward only until the
+          miner hits min(S3_BOOST_NORM_MAX x cred^2.5, 2 x OD).
         - On failure: KEEP previous effective_size, decrease credibility via EMA.
           Every detection type routes here, including structural ones: those
           depend on the validator reading the miner's parquet successfully, so a
@@ -686,18 +706,23 @@ class MinerScorer:
                 od_cred = float(self.ondemand_credibility[uid])
 
                 p2p_component = score * MinerScorer.P2P_REWARD_SCALE * p2p_cred
-                od_component = float(self.ondemand_boosts[uid]) * od_cred
+                od_component = (
+                    float(self.ondemand_boosts[uid])
+                    * od_cred
+                    * float(self.od_coverage_mult[uid])
+                )
 
                 s3_boost = float(self.s3_boosts[uid])
-                s3_uncapped = s3_boost * s3_cred
-                s3_component = self._s3_component(s3_boost, s3_cred, od_component)
+                s3_normalized = float(self._s3_boosts_normalized()[uid])
+                s3_uncapped = s3_normalized * s3_cred
+                s3_component = self._s3_component(s3_normalized, s3_cred, od_component)
 
                 score = p2p_component + s3_component + od_component
 
                 bt.logging.info(
                     f"Miner {uid} score breakdown: "
                     f"P2P={p2p_component:.0f} (raw={float(self.scorable_bytes[uid]):.0f}, cred={float(self.miner_credibility[uid]):.4f}), "
-                    f"S3={s3_component:.0f} (boost={s3_boost:.0f}, cred={float(self.s3_credibility[uid]):.4f})"
+                    f"S3={s3_component:.0f} (boost={s3_boost:.0f}, normalized={s3_normalized:.0f}, cred={float(self.s3_credibility[uid]):.4f})"
                     f"{f', capped from {s3_uncapped:.0f}' if s3_uncapped != s3_component else ''}, "
                     f"OD={od_component:.0f} (boost={float(self.ondemand_boosts[uid]):.0f}, cred={float(self.ondemand_credibility[uid]):.4f})"
                 )
