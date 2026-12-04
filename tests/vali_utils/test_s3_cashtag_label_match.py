@@ -18,6 +18,10 @@ class TestCashtagLabelMatch(unittest.TestCase):
     def test_cashtag_job_matches_reference_format(self):
         self.assertTrue(_match("$AAPL", ["#AAPL", "#stocks"]))
 
+    def test_cashtag_job_still_matches_dollar_format(self):
+        # scrapers that keep the '$' must keep passing
+        self.assertTrue(_match("$AAPL", ["$AAPL"]))
+
     def test_cashtag_job_rejects_other_tags(self):
         self.assertFalse(_match("$AAPL", ["#MSFT"]))
 
