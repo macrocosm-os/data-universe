@@ -303,15 +303,15 @@ def validate_reddit_content(
         # Allow a 10 byte difference to account for timestamp serialization differences.
         byte_difference_allowed = 10
 
-        # Size the claim against the archive's serialised record. When the body passed
-        # as an edit, the miner's extra text is unverified: sizing against the miner's
-        # own record let a body that merely starts with the archive text claim any
-        # size. An honest edit may still be somewhat longer than the archive copy, so
-        # allow at most MAX_UNVERIFIED_EDIT_GROWTH_BYTES of growth.
+        # When the body passed as an edit, size the claim against the miner's own
+        # record but never above the archive's record plus MAX_UNVERIFIED_EDIT_GROWTH_BYTES:
+        # the extra text is unverified, and without the bound a body that merely starts
+        # with the archive text could claim any size. A shorter served body is still
+        # sized by what it contains.
         reference_size = actual_entity.content_size_bytes
         if content_to_validate.body != actual_content.body:
             served_size = RedditContent.to_data_entity(content=content_to_validate).content_size_bytes
-            reference_size += min(max(served_size - reference_size, 0), MAX_UNVERIFIED_EDIT_GROWTH_BYTES)
+            reference_size = min(served_size, actual_entity.content_size_bytes + MAX_UNVERIFIED_EDIT_GROWTH_BYTES)
 
         if (
                 entity_to_validate.content_size_bytes - reference_size

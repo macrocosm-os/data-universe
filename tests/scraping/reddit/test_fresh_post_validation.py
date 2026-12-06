@@ -123,5 +123,16 @@ class SizeReferenceIsTheArchive(unittest.TestCase):
     def test_unchanged_body_passes(self):
         self.assertTrue(self._check(_post(body=self.BASE, score=40, num_comments=7, age=self.OLD), self.BASE).is_valid)
 
+    def test_truncated_body_cannot_claim_archive_size(self):
+        # A shorter served body is sized by what it contains, not by the archive copy.
+        archive = _post(body=self.BASE * 10, score=40, num_comments=7, age=self.OLD)
+        served = archive.copy(update={"body": self.BASE[:20]})
+        claim = _entity(served)
+        claim = DataEntity(uri=claim.uri, datetime=claim.datetime, source=claim.source, label=claim.label,
+                           content=claim.content, content_size_bytes=_entity(archive).content_size_bytes)
+        r = utils.validate_reddit_content(archive, claim)
+        self.assertFalse(r.is_valid)
+        self.assertEqual(r.reason, "The claimed bytes are too big compared to the actual Reddit content")
+
 if __name__ == "__main__":
     unittest.main()
