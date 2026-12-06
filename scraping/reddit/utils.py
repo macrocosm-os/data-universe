@@ -78,6 +78,10 @@ def validate_scraped_at(
 # failures on fresh posts.
 ARCHIVE_SNAPSHOT_MAX_AGE = dt.timedelta(hours=48)
 BODY_SIMILARITY_MIN_RATIO = 0.8
+# Most serialized bytes a body that passed as an edit may add over the archive's copy. The archive cannot verify
+# text it does not hold, so this bounds the bytes such a record can claim. 512 B covers honest edits seen in
+# validator logs (largest observed growth 393 B, n=30, 2026-09..10), at any item age.
+MAX_UNVERIFIED_EDIT_GROWTH_BYTES = 512
 
 
 def _archive_is_creation_snapshot(actual_content: RedditContent, content_age: dt.timedelta) -> bool:
@@ -299,14 +303,15 @@ def validate_reddit_content(
         # Allow a 10 byte difference to account for timestamp serialization differences.
         byte_difference_allowed = 10
 
-        # When the body passed as an edit (archive holds an older revision), size the
-        # claim against the miner's own serialised content: a longer edited post is
-        # legitimately bigger than the archive copy, but still cannot claim more bytes
-        # than it contains.
+        # Size the claim against the archive's serialised record. When the body passed
+        # as an edit, the miner's extra text is unverified: sizing against the miner's
+        # own record let a body that merely starts with the archive text claim any
+        # size. An honest edit may still be somewhat longer than the archive copy, so
+        # allow at most MAX_UNVERIFIED_EDIT_GROWTH_BYTES of growth.
+        reference_size = actual_entity.content_size_bytes
         if content_to_validate.body != actual_content.body:
-            reference_size = RedditContent.to_data_entity(content=content_to_validate).content_size_bytes
-        else:
-            reference_size = actual_entity.content_size_bytes
+            served_size = RedditContent.to_data_entity(content=content_to_validate).content_size_bytes
+            reference_size += min(max(served_size - reference_size, 0), MAX_UNVERIFIED_EDIT_GROWTH_BYTES)
 
         if (
                 entity_to_validate.content_size_bytes - reference_size
