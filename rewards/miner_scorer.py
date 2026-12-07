@@ -37,7 +37,10 @@ class MinerScorer:
     #      the underdeclared filler exploit that inflated every advertised bucket.
     # v18: Reset S3 — s3_credibility now tracks the observed scraper pass rate,
     #      so pre-rollout values aren't comparable.
-    STATE_VERSION = 18
+    # v19: Reset P2P score/credibility — Reddit bodies padded past the archive text passed
+    #      validation at full size, inflating indexes ~400x from 2026-12-06; credibility built
+    #      on those passes would otherwise carry the cap-level P2P score for ~4 more evals.
+    STATE_VERSION = 19
 
     # Start new miner's at a credibility of 0.
     STARTING_CREDIBILITY = 0
@@ -191,6 +194,14 @@ class MinerScorer:
                 self.s3_boosts.zero_()
                 self.s3_credibility.fill_(MinerScorer.STARTING_S3_CREDIBILITY)
                 self.effective_sizes.zero_()
+
+            if saved_version < 19:
+                bt.logging.warning(
+                    f"State migration v{saved_version} -> v19: "
+                    f"P2P credibility/scorable bytes reset (Reddit padded-body size fix)"
+                )
+                self.miner_credibility.fill_(MinerScorer.STARTING_CREDIBILITY)
+                self.scorable_bytes.zero_()
 
     def get_scores(self) -> torch.Tensor:
         """Returns the raw scores of all miners."""
