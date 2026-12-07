@@ -3,6 +3,7 @@ import re
 import traceback
 import datetime as dt
 import difflib
+import os
 import random
 
 from typing import List, Optional
@@ -78,6 +79,10 @@ def validate_scraped_at(
 # failures on fresh posts.
 ARCHIVE_SNAPSHOT_MAX_AGE = dt.timedelta(hours=48)
 BODY_SIMILARITY_MIN_RATIO = 0.8
+# Longest edited span (after removing the text both bodies share at the start and end) that
+# difflib may compare. Its ratio() is quadratic: a same-length scrambled 10k-char body took
+# ~110 s, blocking the validator's event loop. 1,000 chars costs ~0.25 s at worst.
+BODY_DIFF_MAX_CHARS = 1000
 # Most serialized bytes a body that passed as an edit may add over the archive's copy. The archive cannot verify
 # text it does not hold, so this bounds the bytes such a record can claim. 512 B covers honest edits seen in
 # validator logs (largest observed growth 393 B, n=30, 2026-09..10), at any item age.
@@ -103,8 +108,16 @@ def _bodies_equivalent(submitted: str, actual: str) -> bool:
         return False
     if submitted.startswith(actual) or actual.startswith(submitted):
         return True
-    matcher = difflib.SequenceMatcher(None, submitted, actual, autojunk=False)
-    return matcher.quick_ratio() >= BODY_SIMILARITY_MIN_RATIO and matcher.ratio() >= BODY_SIMILARITY_MIN_RATIO
+    # Compare only the edited middle so the cost is bounded (see BODY_DIFF_MAX_CHARS).
+    head = len(os.path.commonprefix([submitted, actual]))
+    tail = len(os.path.commonprefix([submitted[head:][::-1], actual[head:][::-1]]))
+    mid_submitted = submitted[head:len(submitted) - tail]
+    mid_actual = actual[head:len(actual) - tail]
+    if max(len(mid_submitted), len(mid_actual)) > BODY_DIFF_MAX_CHARS:
+        return False
+    matcher = difflib.SequenceMatcher(None, mid_submitted, mid_actual, autojunk=False)
+    matched = head + tail + sum(block.size for block in matcher.get_matching_blocks())
+    return 2 * matched / (len(submitted) + len(actual)) >= BODY_SIMILARITY_MIN_RATIO
 
 
 def validate_reddit_content(
