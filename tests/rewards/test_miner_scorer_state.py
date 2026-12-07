@@ -10,8 +10,8 @@ from rewards.data_value_calculator import DataValueCalculator
 from rewards.miner_scorer import MinerScorer
 
 
-class TestStateMigrationV18(unittest.TestCase):
-    """v18 resets only S3 state, which quality-adjusted scoring redefines."""
+class TestStateMigrations(unittest.TestCase):
+    """v18 resets S3 state (quality-adjusted scoring); v19 resets P2P state (padded Reddit bodies)."""
 
     def _roundtrip(self, mutate_saved_version=None):
         n = 8
@@ -37,7 +37,11 @@ class TestStateMigrationV18(unittest.TestCase):
             loaded.load_state(path)
             return scorer, loaded
 
-    def test_old_state_resets_s3_only(self):
+    def _assert_p2p_reset(self, loaded):
+        self.assertTrue(torch.all(loaded.scorable_bytes == 0))
+        self.assertTrue(torch.all(loaded.miner_credibility == MinerScorer.STARTING_CREDIBILITY))
+
+    def test_v17_state_resets_s3_and_p2p(self):
         saved, loaded = self._roundtrip(mutate_saved_version=17)
 
         self.assertTrue(torch.all(loaded.s3_boosts == 0))
@@ -47,10 +51,22 @@ class TestStateMigrationV18(unittest.TestCase):
                 loaded.s3_credibility == MinerScorer.STARTING_S3_CREDIBILITY
             )
         )
+        self._assert_p2p_reset(loaded)
 
         self.assertTrue(torch.equal(loaded.scores, saved.scores))
-        self.assertTrue(torch.equal(loaded.scorable_bytes, saved.scorable_bytes))
-        self.assertTrue(torch.equal(loaded.miner_credibility, saved.miner_credibility))
+        self.assertTrue(torch.equal(loaded.ondemand_boosts, saved.ondemand_boosts))
+        self.assertTrue(
+            torch.equal(loaded.ondemand_credibility, saved.ondemand_credibility)
+        )
+
+    def test_v18_state_resets_p2p_only(self):
+        saved, loaded = self._roundtrip(mutate_saved_version=18)
+
+        self._assert_p2p_reset(loaded)
+        self.assertTrue(torch.equal(loaded.scores, saved.scores))
+        self.assertTrue(torch.equal(loaded.s3_boosts, saved.s3_boosts))
+        self.assertTrue(torch.equal(loaded.s3_credibility, saved.s3_credibility))
+        self.assertTrue(torch.equal(loaded.effective_sizes, saved.effective_sizes))
         self.assertTrue(torch.equal(loaded.ondemand_boosts, saved.ondemand_boosts))
         self.assertTrue(
             torch.equal(loaded.ondemand_credibility, saved.ondemand_credibility)
