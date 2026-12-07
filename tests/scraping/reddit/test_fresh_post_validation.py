@@ -134,5 +134,26 @@ class SizeReferenceIsTheArchive(unittest.TestCase):
         self.assertFalse(r.is_valid)
         self.assertEqual(r.reason, "The claimed bytes are too big compared to the actual Reddit content")
 
+class BodyComparisonIsBounded(unittest.TestCase):
+    """difflib is quadratic; a long scrambled body must be rejected without running it on the whole text."""
+    LONG = ("The timer node was freed before the callback ran, so the signal fired into nothing. " * 120)
+
+    def test_long_scrambled_body_rejected_fast(self):
+        import time
+        start = time.monotonic()
+        self.assertFalse(utils._bodies_equivalent(self.LONG[::-1], self.LONG))
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_small_edit_inside_long_body_passes(self):
+        edited = self.LONG[:5000] + "the callback was queued twice" + self.LONG[5000:]
+        self.assertTrue(utils._bodies_equivalent(edited, self.LONG))
+
+    def test_small_typo_fix_passes(self):
+        self.assertTrue(utils._bodies_equivalent("I have a qeustion about timers.", "I have a question about timers."))
+
+    def test_unrelated_short_body_fails(self):
+        self.assertFalse(utils._bodies_equivalent("Completely different words here.", "I have a question about timers."))
+
+
 if __name__ == "__main__":
     unittest.main()
