@@ -48,17 +48,22 @@ material. Never read them as truth, extend them, or commit them.
 
 ## Two reward paths
 
-Every miner is scored on both. They multiply, not add:
+Every miner is scored on both. S3 is capped by on-demand:
 
 ```
-od  = ondemand_boosts × ondemand_credibility × od_coverage_mult
-s3  = min(s3_boost, 2 × od) × s3_credibility ^ 2.5      # 0 when od <= 0
-score = min(p2p_score, s3 + od) + s3 + od               # then 70% emission burn
+od   = ondemand_boosts × ondemand_credibility × od_coverage_mult
+norm = s3_boost / max(s3_boost over all miners) × S3_BOOST_NORM_MAX  # 250M; 0 if no miner has S3
+s3   = min(norm × s3_credibility ^ 2.5, 2 × od)                     # 0 when od <= 0
+score = min(p2p_score, s3 + od) + s3 + od                           # then 70% emission burn
 ```
 
-A miner with no on-demand activity earns nothing from bulk data. A miner
-with bulk data but no live serving is capped at twice its on-demand score.
-`rewards/miner_scorer.py:202-247`.
+A miner with no on-demand activity earns nothing from bulk data, and S3 never
+exceeds twice the miner's on-demand score. Only the boost is normalized: the
+largest boost maps to `S3_BOOST_NORM_MAX`, and since
+`s3_boost = eff² / Σeff`, `norm = 250M × (eff_i / eff_max)²`. Credibility is
+applied after normalization and before the cap, so a low-credibility miner
+far above its cap still gets the full `2 × od`. `rewards/miner_scorer.py`
+(`_s3_boosts_normalized`, `_s3_component`, `get_scores_for_weights`).
 
 ### Bulk data (S3 path)
 
