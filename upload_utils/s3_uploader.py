@@ -199,14 +199,15 @@ class S3PartitionedUploader:
                 f"LOWER(label) = 'r/{normalized.removeprefix('r/')}'",
             ]
         else:
-            without_hash = normalized.lstrip('#')
-            with_hash = f"#{without_hash}"
-            parts = [
-                f"EXISTS (SELECT 1 FROM json_each(content, '$.tweet_hashtags') WHERE LOWER(value) = '{with_hash}')",
-                f"EXISTS (SELECT 1 FROM json_each(content, '$.tweet_hashtags') WHERE LOWER(value) = '{without_hash}')",
-                f"LOWER(label) = '{with_hash}'",
-                f"LOWER(label) = '{without_hash}'",
-            ]
+            # Cashtag labels ($AAPL) are stored by the reference scraper as '#aapl', so strip
+            # '$' as well as '#'; the raw '$aapl' form is still matched for scrapers that keep it.
+            without_hash = normalized.lstrip('#$')
+            forms = dict.fromkeys([f"#{without_hash}", without_hash, normalized])
+            parts = []
+            for form in forms:
+                parts.append(f"EXISTS (SELECT 1 FROM json_each(content, '$.tweet_hashtags') WHERE LOWER(value) = '{form}')")
+            for form in forms:
+                parts.append(f"LOWER(label) = '{form}'")
         return " OR ".join(parts)
 
     @staticmethod

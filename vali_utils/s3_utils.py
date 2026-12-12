@@ -2049,10 +2049,14 @@ class DuckDBSampledValidator:
                     elif not pd.isna(raw_hashtags):
                         hashtags_list = [raw_hashtags]
                 hashtags_lower = [str(h).lower().strip() for h in hashtags_list if h]
-                label_without_hash = job_label_norm.lstrip('#')
+                # Cashtag labels ($AAPL) must match the reference '#AAPL' format the
+                # scrapers emit for entities.symbols, so strip '$' as well as '#'.
+                # The raw label ('$aapl') is still accepted for scrapers that keep the '$'.
+                label_without_hash = job_label_norm.lstrip('#$')
                 label_matches = (
                     f"#{label_without_hash}" in hashtags_lower or
-                    label_without_hash in hashtags_lower
+                    label_without_hash in hashtags_lower or
+                    job_label_norm in hashtags_lower
                 )
             elif platform == 'reddit':
                 entity_label = str(row.get('communityName', '')).lower().strip()
