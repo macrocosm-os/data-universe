@@ -69,7 +69,8 @@ class ScorableDataEntityBucket:
 
         self.time_bucket_id = time_bucket_id
         self.source = source
-        self.label = label.casefold() if label else None
+        # lower(), not casefold(): must match DataLabel, which miners use to store labels.
+        self.label = label.lower() if label else None
         self.size_bytes = size_bytes
         self.scorable_bytes = scorable_bytes
 

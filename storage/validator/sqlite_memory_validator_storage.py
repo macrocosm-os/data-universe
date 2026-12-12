@@ -177,7 +177,7 @@ class SqliteMemoryValidatorStorage(ValidatorStorage):
 
     def _label_value_parse_str(self, label: Optional[str]) -> str:
         """Same as _label_value_parse but with a string as input"""
-        return "NULL" if (label is None) else label.casefold()
+        return "NULL" if (label is None) else label.lower()
 
     def upsert_compressed_miner_index(
         self, index: CompressedMinerIndex, hotkey: str, credibility: float
