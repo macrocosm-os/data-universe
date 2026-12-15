@@ -7,7 +7,7 @@ from common.data import DataEntity, DataLabel, DataSource
 from common.protocol import KeywordMode
 from common.date_range import DateRange
 from scraping.scraper import ScrapeConfig, Scraper, ValidationResult
-from scraping.apify import ActorRunner, RunConfig
+from scraping.apify import ActorRunner, RunConfig, is_concurrency_limit_error
 from scraping.x.model import XContent
 from scraping.x import utils
 import datetime as dt
@@ -80,6 +80,13 @@ class ApiDojoTwitterScraper(Scraper):
                         # Retrying.
                         continue
                     else:
+                        if is_concurrency_limit_error(e):
+                            # Our Apify account is at its concurrent-run limit: no verdict.
+                            return ValidationResult(
+                                is_valid=False,
+                                reason="UNFETCHABLE: Apify concurrent run limit reached",
+                                content_size_bytes_validated=entity.content_size_bytes,
+                            )
                         bt.logging.error(
                             f"Failed to run actor: {traceback.format_exc()}."
                         )

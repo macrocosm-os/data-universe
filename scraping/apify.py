@@ -1,6 +1,8 @@
 import os
+import re
 from typing import List, Optional
 from apify_client import ApifyClientAsync
+from apify_client._errors import ApifyApiError
 from pydantic import BaseModel, Field, PositiveInt
 import bittensor as bt
 
@@ -50,6 +52,19 @@ class ActorRunError(Exception):
     def __init__(self, message: str):
         self.message = message
         super().__init__(self.message)
+
+
+def is_concurrency_limit_error(exc: BaseException) -> bool:
+    """Apify refused the run because our account is at its concurrent-run limit.
+
+    A validator-side problem, so callers return an UNFETCHABLE (no verdict)
+    result instead of failing the miner. Only an error returned by the Apify API
+    counts: other exceptions can echo miner-controlled text such as the URI.
+    """
+    pattern = r"exceed your limit of \d+ concurrent actor runs"
+    return isinstance(exc, ApifyApiError) and bool(
+        re.search(pattern, exc.message or "", re.IGNORECASE)
+    )
 
 
 class ActorRunner:
