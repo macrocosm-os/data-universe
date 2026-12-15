@@ -10,6 +10,7 @@ from apify_client import ApifyClientAsync
 
 from common.data import DataEntity, DataLabel, DataSource
 from scraping.scraper import ScrapeConfig, Scraper, ScraperId, ValidationResult
+from scraping.apify import is_concurrency_limit_error
 from scraping.reddit.model import RedditContent
 from scraping.reddit.utils import (
     is_valid_reddit_url,
@@ -206,6 +207,17 @@ class RedditMCScraper(Scraper):
                     )
 
             except Exception as e:
+                if is_concurrency_limit_error(e):
+                    # Our Apify account is at its concurrent-run limit: no verdict.
+                    results.append(
+                        ValidationResult(
+                            is_valid=False,
+                            reason="UNFETCHABLE: Apify concurrent run limit reached",
+                            content_size_bytes_validated=entity.content_size_bytes,
+                        )
+                    )
+                    continue
+
                 results.append(
                     ValidationResult(
                         is_valid=False,
