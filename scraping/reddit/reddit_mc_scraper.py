@@ -1,3 +1,5 @@
+import threading
+import time
 import asyncio
 import os
 import datetime as dt
@@ -36,6 +38,17 @@ class RedditMCScraper(Scraper):
     # Actor item signalling that the archive could not be reached at all
     # (as opposed to answering "no such post"). Scored neutral, not as a miner fail.
     ARCHIVE_UNAVAILABLE_KEY = "error"
+    # During an archive outage the re-check cannot help, yet it costs a 60 s wait
+    # plus a second actor run per post and holds up the whole eval batch. After
+    # this many re-checks in a row found the archive still unavailable, skip the
+    # re-check for a while. Every post is still looked up once and an unavailable
+    # one stays neutral. Answers for other (older) posts do not end the skip: the
+    # archive can serve old posts while recent ones are unavailable.
+    OUTAGE_AFTER = 3
+    OUTAGE_SKIP_S = 600
+    _outage_lock = threading.Lock()  # miners are evaluated in parallel threads
+    _useless_rechecks = 0
+    _skip_recheck_until = 0.0
 
     def __init__(self, apify_api_token: str = None):
         """Initialize the Apify Reddit scraper.
@@ -104,6 +117,23 @@ class RedditMCScraper(Scraper):
             return item
         return None
 
+    @classmethod
+    def _in_outage(cls) -> bool:
+        with cls._outage_lock:
+            return time.monotonic() < cls._skip_recheck_until
+
+    @classmethod
+    def _note_recheck(cls, helped: bool) -> None:
+        """Record whether re-checking an unavailable post got an answer."""
+        with cls._outage_lock:
+            if helped:
+                cls._useless_rechecks = 0
+                cls._skip_recheck_until = 0.0
+                return
+            cls._useless_rechecks += 1
+            if cls._useless_rechecks >= cls.OUTAGE_AFTER:
+                cls._skip_recheck_until = time.monotonic() + cls.OUTAGE_SKIP_S
+
     async def validate(self, entities: List[DataEntity]) -> List[ValidationResult]:
         """Validate a list of DataEntity objects by scraping their URLs."""
         if not entities:
@@ -138,13 +168,18 @@ class RedditMCScraper(Scraper):
 
             try:
                 item = await self._lookup(ent_content.url)
-                if item is None or self.ARCHIVE_UNAVAILABLE_KEY in item:
+                unavailable = item is not None and self.ARCHIVE_UNAVAILABLE_KEY in item
+                if item is None or (unavailable and not self._in_outage()):
                     # Empty or unreachable: the archive may just be rate-limiting
                     # the validator's own burst. Look again before judging.
                     await asyncio.sleep(self.EMPTY_RETRY_DELAY_S)
                     item = await self._lookup(ent_content.url)
+                    was_unavailable = unavailable
+                    unavailable = item is not None and self.ARCHIVE_UNAVAILABLE_KEY in item
+                    if was_unavailable:
+                        self._note_recheck(helped=not unavailable)
 
-                if item is not None and self.ARCHIVE_UNAVAILABLE_KEY in item:
+                if unavailable:
                     results.append(
                         ValidationResult(
                             is_valid=False,
