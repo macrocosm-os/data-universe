@@ -1,5 +1,3 @@
-import threading
-import time
 import asyncio
 import os
 import datetime as dt
@@ -38,17 +36,6 @@ class RedditMCScraper(Scraper):
     # Actor item signalling that the archive could not be reached at all
     # (as opposed to answering "no such post"). Scored neutral, not as a miner fail.
     ARCHIVE_UNAVAILABLE_KEY = "error"
-    # During an archive outage the re-check cannot help, yet it costs a 60 s wait
-    # plus a second actor run per post and holds up the whole eval batch. After
-    # this many re-checks in a row found the archive still unavailable, skip the
-    # re-check for a while. Every post is still looked up once and an unavailable
-    # one stays neutral. Answers for other (older) posts do not end the skip: the
-    # archive can serve old posts while recent ones are unavailable.
-    OUTAGE_AFTER = 3
-    OUTAGE_SKIP_S = 600
-    _outage_lock = threading.Lock()  # miners are evaluated in parallel threads
-    _useless_rechecks = 0
-    _skip_recheck_until = 0.0
 
     def __init__(self, apify_api_token: str = None):
         """Initialize the Apify Reddit scraper.
@@ -117,39 +104,30 @@ class RedditMCScraper(Scraper):
             return item
         return None
 
-    @classmethod
-    def _in_outage(cls) -> bool:
-        with cls._outage_lock:
-            return time.monotonic() < cls._skip_recheck_until
-
-    @classmethod
-    def _note_recheck(cls, helped: bool) -> None:
-        """Record whether re-checking an unavailable post got an answer."""
-        with cls._outage_lock:
-            if helped:
-                cls._useless_rechecks = 0
-                cls._skip_recheck_until = 0.0
-                return
-            cls._useless_rechecks += 1
-            if cls._useless_rechecks >= cls.OUTAGE_AFTER:
-                cls._skip_recheck_until = time.monotonic() + cls.OUTAGE_SKIP_S
+    def _needs_second_look(self, item) -> bool:
+        return item is None or self.ARCHIVE_UNAVAILABLE_KEY in item
 
     async def validate(self, entities: List[DataEntity]) -> List[ValidationResult]:
-        """Validate a list of DataEntity objects by scraping their URLs."""
+        """Validate a list of DataEntity objects by scraping their URLs.
+
+        Every post without an answer (empty or archive unavailable) is looked up
+        a second time before it is judged. The second looks share one wait: with
+        one wait per post, an archive outage added a minute per sampled post and
+        held up the whole eval batch.
+        """
         if not entities:
             return []
 
-        results: List[ValidationResult] = []
+        results: List[ValidationResult] = [None] * len(entities)
+        second_look = []  # (index, entity, decoded content)
 
-        for entity in entities:
+        for i, entity in enumerate(entities):
             # Basic URI sanity check
             if not is_valid_reddit_url(entity.uri):
-                results.append(
-                    ValidationResult(
-                        is_valid=False,
-                        reason="Invalid URI.",
-                        content_size_bytes_validated=entity.content_size_bytes,
-                    )
+                results[i] = ValidationResult(
+                    is_valid=False,
+                    reason="Invalid URI.",
+                    content_size_bytes_validated=entity.content_size_bytes,
                 )
                 continue
 
@@ -157,99 +135,100 @@ class RedditMCScraper(Scraper):
             try:
                 ent_content = RedditContent.from_data_entity(entity)
             except Exception:
-                results.append(
-                    ValidationResult(
-                        is_valid=False,
-                        reason="Failed to decode data entity.",
-                        content_size_bytes_validated=entity.content_size_bytes,
-                    )
+                results[i] = ValidationResult(
+                    is_valid=False,
+                    reason="Failed to decode data entity.",
+                    content_size_bytes_validated=entity.content_size_bytes,
                 )
                 continue
 
             try:
                 item = await self._lookup(ent_content.url)
-                unavailable = item is not None and self.ARCHIVE_UNAVAILABLE_KEY in item
-                if item is None or (unavailable and not self._in_outage()):
-                    # Empty or unreachable: the archive may just be rate-limiting
-                    # the validator's own burst. Look again before judging.
-                    await asyncio.sleep(self.EMPTY_RETRY_DELAY_S)
-                    item = await self._lookup(ent_content.url)
-                    was_unavailable = unavailable
-                    unavailable = item is not None and self.ARCHIVE_UNAVAILABLE_KEY in item
-                    if was_unavailable:
-                        self._note_recheck(helped=not unavailable)
-
-                if unavailable:
-                    results.append(
-                        ValidationResult(
-                            is_valid=False,
-                            reason=f"UNFETCHABLE: archive unavailable ({item[self.ARCHIVE_UNAVAILABLE_KEY]})",
-                            content_size_bytes_validated=entity.content_size_bytes,
-                        )
-                    )
-                    continue
-
-                if item is not None:
-                    # Fix field names from Apify actor output
-                    bt.logging.trace(f"Apify actor returned for URL {ent_content.url}: {item}")
-
-                    if 'isNsfw' in item:
-                        item['is_nsfw'] = item.pop('isNsfw')
-
-                    live_content = RedditContent(**item, scrapedAt=dt.datetime.now(dt.timezone.utc))
-
-                    # Validate content matches using the same validation flow as reddit_custom_scraper
-                    # 1) Field-by-field validation (same as custom scraper line 129-132)
-                    validation_result = validate_reddit_content(
-                        actual_content=live_content,
-                        entity_to_validate=entity,
-                    )
-
-                    # 2) Media validation (same as custom scraper line 135-138)
-                    if validation_result.is_valid:
-                        media_validation_result = validate_media_content(ent_content, live_content, entity)
-                        if not media_validation_result.is_valid:
-                            validation_result = media_validation_result
-
-                    # 3) NSFW validation (same as custom scraper line 141-144)
-                    if validation_result.is_valid:
-                        nsfw_validation_result = validate_nsfw_content(ent_content, live_content, entity)
-                        if not nsfw_validation_result.is_valid:
-                            validation_result = nsfw_validation_result
-
-                    # 4) Score validation (CRITICAL: was missing! - from utils.py line 223-225)
-                    if validation_result.is_valid:
-                        score_validation_result = validate_score_content(ent_content, live_content, entity)
-                        if not score_validation_result.is_valid:
-                            validation_result = score_validation_result
-
-                    # 5) Comment count validation (CRITICAL: was missing! - from utils.py line 228-230)
-                    if validation_result.is_valid:
-                        comment_validation_result = validate_comment_count(ent_content, live_content, entity)
-                        if not comment_validation_result.is_valid:
-                            validation_result = comment_validation_result
-
-                    # Append final validation result
-                    results.append(validation_result)
+                if self._needs_second_look(item):
+                    second_look.append((i, entity, ent_content))
                 else:
-                    results.append(
-                        ValidationResult(
-                            is_valid=False,
-                            reason="URL not found or inaccessible.",
-                            content_size_bytes_validated=entity.content_size_bytes,
-                        )
-                    )
-
+                    results[i] = self._judge(entity, ent_content, item)
             except Exception as e:
-                results.append(
-                    ValidationResult(
-                        is_valid=False,
-                        reason=f"Validation error: {str(e)}",
-                        content_size_bytes_validated=entity.content_size_bytes,
-                    )
-                )
+                results[i] = self._error_result(entity, e)
+
+        if second_look:
+            # Empty or unreachable: the archive may just be rate-limiting
+            # the validator's own burst. Look again before judging.
+            await asyncio.sleep(self.EMPTY_RETRY_DELAY_S)
+
+        for i, entity, ent_content in second_look:
+            try:
+                item = await self._lookup(ent_content.url)
+                results[i] = self._judge(entity, ent_content, item)
+            except Exception as e:
+                results[i] = self._error_result(entity, e)
 
         return results
+
+    @staticmethod
+    def _error_result(entity: DataEntity, e: Exception) -> ValidationResult:
+        return ValidationResult(
+            is_valid=False,
+            reason=f"Validation error: {str(e)}",
+            content_size_bytes_validated=entity.content_size_bytes,
+        )
+
+    def _judge(self, entity: DataEntity, ent_content: RedditContent, item) -> ValidationResult:
+        """Verdict for one post from its final actor answer."""
+        if item is None:
+            return ValidationResult(
+                is_valid=False,
+                reason="URL not found or inaccessible.",
+                content_size_bytes_validated=entity.content_size_bytes,
+            )
+
+        if self.ARCHIVE_UNAVAILABLE_KEY in item:
+            return ValidationResult(
+                is_valid=False,
+                reason=f"UNFETCHABLE: archive unavailable ({item[self.ARCHIVE_UNAVAILABLE_KEY]})",
+                content_size_bytes_validated=entity.content_size_bytes,
+            )
+
+        # Fix field names from Apify actor output
+        bt.logging.trace(f"Apify actor returned for URL {ent_content.url}: {item}")
+
+        if 'isNsfw' in item:
+            item['is_nsfw'] = item.pop('isNsfw')
+
+        live_content = RedditContent(**item, scrapedAt=dt.datetime.now(dt.timezone.utc))
+
+        # Validate content matches using the same validation flow as reddit_custom_scraper
+        # 1) Field-by-field validation (same as custom scraper line 129-132)
+        validation_result = validate_reddit_content(
+            actual_content=live_content,
+            entity_to_validate=entity,
+        )
+
+        # 2) Media validation (same as custom scraper line 135-138)
+        if validation_result.is_valid:
+            media_validation_result = validate_media_content(ent_content, live_content, entity)
+            if not media_validation_result.is_valid:
+                validation_result = media_validation_result
+
+        # 3) NSFW validation (same as custom scraper line 141-144)
+        if validation_result.is_valid:
+            nsfw_validation_result = validate_nsfw_content(ent_content, live_content, entity)
+            if not nsfw_validation_result.is_valid:
+                validation_result = nsfw_validation_result
+
+        # 4) Score validation (CRITICAL: was missing! - from utils.py line 223-225)
+        if validation_result.is_valid:
+            score_validation_result = validate_score_content(ent_content, live_content, entity)
+            if not score_validation_result.is_valid:
+                validation_result = score_validation_result
+
+        # 5) Comment count validation (CRITICAL: was missing! - from utils.py line 228-230)
+        if validation_result.is_valid:
+            comment_validation_result = validate_comment_count(ent_content, live_content, entity)
+            if not comment_validation_result.is_valid:
+                validation_result = comment_validation_result
+
+        return validation_result
 
     @staticmethod
     def get_scraper_id() -> ScraperId:
