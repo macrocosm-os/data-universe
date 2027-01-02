@@ -97,7 +97,7 @@ SET_WEIGHTS_LAST_TS = Gauge(
 SET_WEIGHTS_SUBTENSOR_DURATION = Histogram(
     "set_weights_subtensor_duration",
     "Duration of the subtensor.set_weights() call",
-    labelnames=["hotkey"],
+    labelnames=["hotkey", "status"],
     buckets=COMMON_LIVE_REQUEST_HIST_DURATION_BUCKET,
     **_params,
     unit="seconds",
