@@ -91,9 +91,9 @@ You can:
 Validators evaluate each miner about once an hour (`vali_utils/miner_evaluator.py`, `_evaluate_od`):
 
 - Submissions for jobs that expired since the last evaluation are listed (3 h window). Zero-byte submissions earn nothing and cost nothing.
-- Up to 3 non-empty submissions are sampled at random. For each: 5 entities are checked for format and for matching the request (usernames, keywords, keyword mode, dates, url), then one entity is re-fetched from the live source.
+- Up to 3 non-empty submissions are sampled at random. For each, rows are first reduced to distinct posts (same post ID = same post, however its URL is written). Then 5 entities drawn from the whole submission, including rows beyond `limit`, are checked for format and for matching the request (usernames, keywords, keyword mode, dates, url), then one entity is re-fetched from the live source.
 - Pass: the on-demand boost moves toward `1e8 × speed × volume` (EMA, alpha 0.3) and credibility toward 1 (alpha 0.02). Fail: boost × 0.7, credibility − 0.05. Scraper outages and unfetchable content are neutral.
-- `speed = clamp(0.5 ^ ((t − 30 s) / 45 s), 0.3, 1.0)` where `t` is submission time minus job creation. `volume = (rows / limit) ^ 1.3` below the limit, with a bonus capped at 1.25 above it.
+- `speed = clamp(0.5 ^ ((t − 30 s) / 45 s), 0.3, 1.0)` where `t` is submission time minus job creation. `volume = (rows / limit) ^ 1.3` below the limit, with a bonus capped at 1.25 above it. `rows` counts distinct posts.
 - A per-platform coverage multiplier applies: submitting nothing on a platform with available jobs is abstention (× 0.3); submitting fewer than 15% of available jobs scales down to a floor of 0.3.
 
 Constants live in `rewards/miner_scorer.py` and `vali_utils/on_demand/on_demand_validation.py`. The composite score is `min(s3_boost, 2 × od) × s3_cred^2.5 + od`, so a miner with no on-demand activity earns nothing from bulk uploads.

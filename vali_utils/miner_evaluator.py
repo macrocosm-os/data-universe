@@ -63,6 +63,7 @@ from common.api_client import (
 )
 from rewards.miner_scorer import MinerScorer
 from vali_utils.on_demand.on_demand_validation import OnDemandValidator, od_rules_active
+from vali_utils.url_normalizer import od_post_key
 
 
 def _is_x_username_job(job: OnDemandJob) -> bool:
@@ -686,7 +687,7 @@ class MinerEvaluator:
         """Download and validate a single OD submission.
 
         Returns (passed, entity_count) — entity_count is the number of
-        entities the miner actually returned (used for volume_multiplier).
+        distinct posts the miner returned (used for volume_multiplier).
         passed=None signals a validator-side download failure (5xx/429, timeout,
         connection error, body cut off):
         the caller leaves credibility unchanged (neither reward nor penalty). (#805)
@@ -724,11 +725,20 @@ class MinerEvaluator:
                     )
                     return True, 0
 
+            # Volume is paid on distinct posts, and every row that is paid for can be
+            # sampled below. Keep one row per post over the whole submission,
+            # including the rows beyond job.limit that earn the over-delivery bonus.
+            returned = len(entities)
+            distinct = {}
+            for entity in entities:
+                distinct.setdefault(od_post_key(entity.uri), entity)
+            entities = list(distinct.values())
             entity_count = len(entities)
-
-            # Cap to job limit
-            if job.limit and entity_count > job.limit:
-                entities = entities[:job.limit]
+            if entity_count < returned:
+                bt.logging.info(
+                    f"UID:{uid} - OD validate: {returned} rows but {entity_count} "
+                    f"distinct posts for job {job_id}"
+                )
 
             # Phase 1: Schema validation on a sample
             sample_size = min(self.OD_SCHEMA_SAMPLE_SIZE, len(entities))

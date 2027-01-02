@@ -5,7 +5,7 @@ processes can import it without pulling in bittensor/pandas/the full
 s3_utils stack. s3_utils re-exports it, so existing imports keep working.
 """
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 def normalize_url_for_dedup(url_str: str) -> str:
@@ -52,3 +52,29 @@ def normalize_url_for_dedup(url_str: str) -> str:
 
     # --- Fallback: strip query/fragment, lowercase ---
     return f"{parsed.scheme}://{netloc}{path.rstrip('/')}"
+
+
+def od_post_key(uri: str) -> str:
+    """Key that is equal for every spelling of the same post's URL.
+
+    Used to count distinct posts in an on-demand submission. Keys on the post ID
+    alone: the username in an X URL and the subreddit/slug in a Reddit URL are
+    decorative. A URL without a recognisable ID keys on itself, so the row stays
+    in the submission and is judged like any other.
+    """
+    url = str(uri).strip()
+    parsed = urlparse(url if "://" in url else f"//{url}")
+    host = (parsed.hostname or "").rstrip(".")  # no port, no user info
+    path = unquote(parsed.path).lower()
+
+    if re.search(r"(^|\.)(x|twitter)\.com$", host):
+        m = re.search(r"/status(?:es)?/0*(\d+)", path, re.ASCII)
+        if m:
+            return f"x:{m.group(1)}"
+    elif re.search(r"(^|\.)reddit\.com$", host):
+        m = re.search(
+            r"/comments/([a-z0-9]+)(?:/[^/]*(?:/([a-z0-9]{4,})(?=/|$))?)?", path
+        )
+        if m:
+            return ":".join(["reddit", *(g for g in m.groups() if g)])
+    return url
